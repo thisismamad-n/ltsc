@@ -70,68 +70,71 @@ def _parse_content_length(header_block: bytes) -> int:
     return 0
 
 
-async def _read_chunked_body(reader: asyncio.StreamReader, max_size: int) -> bytes:
+async def _read_chunked_body(reader: asyncio.StreamReader, max_size: int, timeout: float = 15.0) -> bytes:
     """Reads a chunked transfer-encoded body into memory."""
     body = bytearray()
-    while True:
-        line = await reader.readuntil(b"\r\n")
-        chunk_size_str = line.strip().split(b";")[0]
-        try:
-            chunk_size = int(chunk_size_str, 16)
-        except ValueError:
-            raise ValueError(f"Invalid chunk size: {chunk_size_str}")
+    try:
+        while True:
+            line = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
+            chunk_size_str = line.strip().split(b";")[0]
+            try:
+                chunk_size = int(chunk_size_str, 16)
+            except ValueError:
+                raise ValueError(f"Invalid chunk size: {chunk_size_str}")
 
-        if chunk_size == 0:
-            # Read trailing headers
-            while True:
-                trailer = await reader.readuntil(b"\r\n")
-                if trailer == b"\r\n":
-                    break
-            break
+            if chunk_size == 0:
+                # Read trailing headers
+                while True:
+                    trailer = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
+                    if trailer == b"\r\n":
+                        break
+                break
 
-        if len(body) + chunk_size > max_size:
-            raise ValueError(f"Request body too large (exceeds {max_size} bytes)")
+            if len(body) + chunk_size > max_size:
+                raise ValueError(f"Request body too large (exceeds {max_size} bytes)")
 
-        chunk_data = await reader.readexactly(chunk_size)
-        body.extend(chunk_data)
+            chunk_data = await asyncio.wait_for(reader.readexactly(chunk_size), timeout)
+            body.extend(chunk_data)
 
-        # Read the \r\n after the chunk
-        await reader.readexactly(2)
+            # Read the \r\n after the chunk
+            await asyncio.wait_for(reader.readexactly(2), timeout)
 
-    return bytes(body)
+        return bytes(body)
+    except asyncio.TimeoutError:
+        raise ValueError("Timeout while reading chunked body")
 
 
 def _is_chunked_encoding(header_block: bytes) -> bool:
     """True when the request uses Transfer-Encoding: chunked."""
+    tokens = []
     for raw_line in header_block.split(b"\r\n"):
         name, sep, value = raw_line.partition(b":")
         if not sep:
             continue
-        if name.strip().lower() != b"transfer-encoding":
-            continue
-        encodings = [
-            token.strip().lower()
-            for token in value.decode(errors="replace").split(",")
-            if token.strip()
-        ]
-        return "chunked" in encodings
+        if name.strip().lower() == b"transfer-encoding":
+            for token in value.decode(errors="replace").split(","):
+                t = token.strip().lower()
+                if t:
+                    tokens.append(t)
+    if tokens:
+        return tokens[-1] == "chunked"
     return False
 
 
 def _has_unsupported_transfer_encoding(header_block: bytes) -> bool:
-    """True when the request uses Transfer-Encoding, which we don't stream."""
+    """True when the request uses unsupported Transfer-Encoding."""
+    tokens = []
     for raw_line in header_block.split(b"\r\n"):
         name, sep, value = raw_line.partition(b":")
         if not sep:
             continue
-        if name.strip().lower() != b"transfer-encoding":
-            continue
-        encodings = [
-            token.strip().lower()
-            for token in value.decode(errors="replace").split(",")
-            if token.strip()
-        ]
-        return any(token not in ("identity", "chunked") for token in encodings)
+        if name.strip().lower() == b"transfer-encoding":
+            for token in value.decode(errors="replace").split(","):
+                t = token.strip().lower()
+                if t:
+                    tokens.append(t)
+    if tokens:
+        return any(token not in ("identity", "chunked") for token in tokens)
     return False
 
 
@@ -1251,8 +1254,10 @@ class ProxyServer:
                     if b":" in raw_line:
                         k, v = raw_line.decode(errors="replace").split(":", 1)
                         k_str = k.strip()
-                        if is_chunked and k_str.lower() == "transfer-encoding":
-                            continue  # We already buffered the chunked body, don't pass this header
+                        if is_chunked:
+                            k_lower = k_str.lower()
+                            if k_lower == "transfer-encoding" or k_lower == "content-length":
+                                continue  # We already buffered the chunked body, don't pass these headers
                         headers[k_str] = v.strip()
 
                 # Shortening the length of X API URLs to prevent relay errors.
@@ -1517,8 +1522,10 @@ class ProxyServer:
             if b":" in raw_line:
                 k, v = raw_line.decode(errors="replace").split(":", 1)
                 k_str = k.strip()
-                if is_chunked and k_str.lower() == "transfer-encoding":
-                    continue
+                if is_chunked:
+                    k_lower = k_str.lower()
+                    if k_lower == "transfer-encoding" or k_lower == "content-length":
+                        continue
                 headers[k_str] = v.strip()
 
         # ── CORS preflight over plain HTTP ─────────────────────────────
