@@ -1317,10 +1317,11 @@ class ProxyServer:
                         response = await self._relay_smart(method, url, headers, body)
                     except Exception as e:
                         log.error("Relay error (%s): %s", url[:60], e)
-                        err_body = f"Relay error: {e}".encode()
+                        import json
+                        err_body = json.dumps({"error": f"Relay error: {e}", "status": 502}).encode('utf-8')
                         response = (
                             b"HTTP/1.1 502 Bad Gateway\r\n"
-                            b"Content-Type: text/plain\r\n"
+                            b"Content-Type: application/json\r\n"
                             b"Content-Length: " + str(len(err_body)).encode() + b"\r\n"
                             b"\r\n" + err_body
                         )

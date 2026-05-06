@@ -2213,11 +2213,11 @@ class DomainFronter:
         return status, headers, body
 
     def _error_response(self, status: int, message: str) -> bytes:
-        body = f"<html><body><h1>{status}</h1><p>{message}</p></body></html>"
+        import json
+        body = json.dumps({"error": message, "status": status}).encode('utf-8')
         return (
             f"HTTP/1.1 {status} Error\r\n"
-            f"Content-Type: text/html\r\n"
+            f"Content-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n"
             f"\r\n"
-            f"{body}"
-        ).encode()
+        ).encode('utf-8') + body
