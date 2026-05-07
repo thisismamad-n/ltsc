@@ -943,6 +943,14 @@ class ProxyServer:
         if lookup_target.startswith("[") and lookup_target.endswith("]"):
             lookup_target = lookup_target[1:-1]
 
+        # Local override: if target is the front domain or a configured hosts mapping, bypass DNS
+        override_ip = self._hosts_ip(lookup_target)
+        if not override_ip and lookup_target.lower() == self.fronter.sni_host.lower():
+            override_ip = self.fronter.connect_host
+
+        if override_ip:
+            lookup_target = override_ip
+
         try:
             ipaddress.ip_address(lookup_target)
             candidates = [(0, lookup_target)]
